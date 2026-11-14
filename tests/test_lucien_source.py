@@ -245,3 +245,33 @@ def test_valor_absurdo_e_contido_pelo_piso(monkeypatch):
     """`LUCIEN_INTERVAL_S=0` transformaria o tick num laço apertado."""
     monkeypatch.setenv("LUCIEN_INTERVAL_S", "0")
     assert cfg.intervalo_s() >= 30
+
+
+def test_sem_conversa_devida_a_ordem_e_ligador_resumo_conferencia(monkeypatch):
+    """F7.3 — sem conversa devida, UM trabalho de fundo por tick, nesta ordem:
+    ligador (documento novo precisa estar ligado), resumo, conferência. Um que
+    falha não impede o seguinte."""
+    monkeypatch.setenv("LUCIEN_ENABLED", "true")
+    monkeypatch.setattr("bot.lucien.worker.cota_disponivel", lambda cx: True)
+    monkeypatch.setattr("bot.lucien.worker.escolher_topico", lambda cx, **k: None)
+
+    def rodar(lig, res, conf):
+        disparos = []
+        s = source.LucienSource(kobe_home=_HOME, db_factory=_CxFalso)
+        monkeypatch.setattr(s, "_disparar", lambda argv=None: disparos.append(argv[1]))
+        monkeypatch.setattr("bot.lucien.ligador_docs.devido", lig)
+        monkeypatch.setattr("bot.lucien.resumo_assunto.devido", res)
+        monkeypatch.setattr("bot.lucien.conferencia_docs.devido", conf)
+        assert s.tick() == []
+        return disparos
+
+    sim, nao = (lambda cx: True), (lambda cx: False)
+
+    def quebra(cx):
+        raise RuntimeError("tabela sumiu")
+
+    assert rodar(sim, sim, sim) == ["bot.lucien.ligador_docs"]
+    assert rodar(nao, sim, sim) == ["bot.lucien.resumo_assunto"]
+    assert rodar(nao, nao, sim) == ["bot.lucien.conferencia_docs"]
+    assert rodar(quebra, quebra, sim) == ["bot.lucien.conferencia_docs"]
+    assert rodar(nao, nao, nao) == []

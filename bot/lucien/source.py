@@ -139,16 +139,45 @@ class LucienSource:
         return []
 
     def _talvez_ligar(self, cx) -> None:
-        """Um lote do ligador de documentos, se a chave, a 016, a cota e a fila
-        deixarem. Falhar aqui nunca derruba o tick."""
+        """Sem conversa devida, a vez é do trabalho de fundo, NESTA ordem — e um
+        processo de cada vez (o `_em_voo`):
+
+        1. o ligador de documentos (F7.2) — documento novo precisa estar ligado
+           antes de ser conferido;
+        2. o resumo por assunto (F7.3) — conversas que assentaram, depois temas;
+        3. a conferência de documento contra a tabela de fatos (F7.3).
+
+        Cada um com chave, migration, cota por hora e fila próprias. Falhar
+        num nunca derruba o tick nem impede o seguinte."""
         try:
             from bot.lucien import ligador_docs
 
             if ligador_docs.devido(cx):
                 logger.info("lucien: documentos novos ou mudados na fila — disparando o ligador")
                 self._disparar(["-m", "bot.lucien.ligador_docs", "--um-lote"])
+                return
         except Exception as exc:  # noqa: BLE001
+            _sem_transacao(cx)
             logger.warning("lucien: o ligador de documentos não disparou: %s", exc)
+        try:
+            from bot.lucien import resumo_assunto
+
+            if resumo_assunto.devido(cx):
+                logger.info("lucien: assunto sem resumo ou atrasado — disparando o resumo")
+                self._disparar(["-m", "bot.lucien.resumo_assunto", "--uma-chamada"])
+                return
+        except Exception as exc:  # noqa: BLE001
+            _sem_transacao(cx)
+            logger.warning("lucien: o resumo por assunto não disparou: %s", exc)
+        try:
+            from bot.lucien import conferencia_docs
+
+            if conferencia_docs.devido(cx):
+                logger.info("lucien: documento a conferir contra a tabela de fatos — disparando")
+                self._disparar(["-m", "bot.lucien.conferencia_docs", "--uma-chamada"])
+        except Exception as exc:  # noqa: BLE001
+            _sem_transacao(cx)
+            logger.warning("lucien: a conferência de documento não disparou: %s", exc)
 
     def _disparar(self, argv: Optional[list] = None) -> None:
         """O worker, detached. `start_new_session` para ele sobreviver a um
@@ -289,6 +318,15 @@ class LucienSource:
             aviso.avisar(self._kobe_home, msg)
         except Exception:  # noqa: BLE001 — avisar nunca derruba o tick
             logger.exception("lucien: falha ao avisar")
+
+
+def _sem_transacao(cx) -> None:
+    """Uma consulta que falhou deixa a transação abortada; a próxima pergunta do
+    tick precisa de uma limpa."""
+    try:
+        cx.rollback()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def build(*, kobe_home=None, bot_token: str = "") -> Optional[LucienSource]:

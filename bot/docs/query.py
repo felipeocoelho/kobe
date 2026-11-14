@@ -68,6 +68,10 @@ class DocAchado:
     outcome_source: Optional[str] = None
     origin_seq: Optional[int] = None
     caminho: Optional[str] = None
+    # F7.3: a nota da conferência contra a tabela de fatos (documento comum) e,
+    # para o resumo do LUCIEN, o carimbo e o atraso.
+    conferencia: Optional[str] = None
+    resumo: Optional[dict] = None
 
 
 @dataclass
@@ -80,6 +84,13 @@ class ResultadoDocs:
     literais: list[str] = field(default_factory=list)
     pendencia: dict = field(default_factory=dict)
     erro: Optional[str] = None
+    # F7.3: os resumos do LUCIEN achados — linha própria, FORA dos `limite`
+    # documentos, para nunca empurrar um documento de verdade para fora.
+    resumos: list[DocAchado] = field(default_factory=list)
+
+
+MAX_RESUMOS = 2
+NATUREZA_RESUMO = "resumo_lucien"
 
 
 _SEL = (
@@ -212,8 +223,44 @@ def _anotar(db, achados: list[DocAchado], kobe_home: Optional[Path]) -> None:
             a.outcome, a.outcome_source = p["outcome"], p["outcome_source"]
             a.origin_seq = p["origin_seq"]
         if kobe_home is not None:
-            c = raizes.caminho_absoluto(a.root, a.rel_path, kobe_home)
-            a.caminho = str(c) if c else None
+            if a.nature == NATUREZA_RESUMO:
+                from bot.lucien import resumo_copias
+
+                a.caminho = str(resumo_copias.caminho_absoluto(a.rel_path, kobe_home))
+            else:
+                c = raizes.caminho_absoluto(a.root, a.rel_path, kobe_home)
+                a.caminho = str(c) if c else None
+    _anotar_f73(db, achados)
+
+
+def _anotar_f73(db, achados: list[DocAchado]) -> None:
+    """A conferência (documento comum) e o carimbo (resumo). Cada parte falha
+    sozinha: sem ela, o rótulo sai como na F7.2."""
+    from bot.lucien import conferencia_docs, resumo_assunto
+
+    comuns = [a.doc_id for a in achados if a.nature != NATUREZA_RESUMO]
+    resumos = [a.doc_id for a in achados if a.nature == NATUREZA_RESUMO]
+    try:
+        tem = db.query("SELECT to_regclass('doc_checks') IS NOT NULL AS ok")
+        if not (tem and tem[0]["ok"]):
+            return
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        if comuns and conferencia_docs.habilitado():
+            n = conferencia_docs.notas(db.query, comuns)
+            for a in achados:
+                a.conferencia = n.get(a.doc_id) or a.conferencia
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if resumos:
+            info = resumo_assunto.info_para_rotulo(db.query, resumos)
+            for a in achados:
+                if a.doc_id in info:
+                    a.resumo = info[a.doc_id]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def buscar(db, pergunta: str, *, vetor: Optional[list] = None, topic_slug: Optional[str] = None,
@@ -272,12 +319,20 @@ def buscar(db, pergunta: str, *, vetor: Optional[list] = None, topic_slug: Optio
     else:
         r.veredito = "SEM_REGISTRO"
         achados = []
-    r.achados = achados[:limite]
+    resumos = [a for a in achados if a.nature == NATUREZA_RESUMO]
+    r.achados = [a for a in achados if a.nature != NATUREZA_RESUMO][:limite]
+    r.resumos = resumos[:MAX_RESUMOS] if _resumo_na_busca() else []
     try:
-        _anotar(db, r.achados, kobe_home)
+        _anotar(db, r.achados + r.resumos, kobe_home)
     except Exception:  # noqa: BLE001 — sem anotação o resultado sai sem desfecho,
         pass           # e o rótulo diz DESCONHECIDO (nunca aprovado)
     return r
+
+
+def _resumo_na_busca() -> bool:
+    from bot.lucien import resumo_assunto
+
+    return resumo_assunto.na_busca()
 
 
 # ── O rótulo ──────────────────────────────────────────────────────────────
@@ -316,6 +371,8 @@ def rotulo(a: DocAchado) -> str:
     """A linha que vai na frente do trecho. Testada: nenhuma natureza sai sem
     rótulo, e artefato de sala sem desfecho registrado sai DESCONHECIDO."""
     nome = a.rel_path.rsplit("/", 1)[-1]
+    if a.nature == NATUREZA_RESUMO:
+        return rotulo_resumo(a)
     if a.nature == "artefato_sala":
         d = _DESFECHO.get(a.outcome or "desconhecido", "DESCONHECIDO")
         fonte = f" ({_FONTE[a.outcome_source]}" + (
@@ -333,5 +390,26 @@ def rotulo(a: DocAchado) -> str:
         extra = " · só listado — conteúdo NÃO lido"
     if a.status == "ausente_do_disco":
         extra += " · o arquivo saiu do disco (texto preservado no índice)"
+    if a.conferencia:
+        extra += f" · {a.conferencia}"
     return f"{cab} · {nome}" + (f" › {a.anchor}" if a.anchor else "") + \
         f" · arquivo de {_dia(a.file_mtime)}{extra}"
+
+
+def rotulo_resumo(a: DocAchado) -> str:
+    """O resumo do LUCIEN: texto de MODELO, com carimbo. Cada frase cita a
+    mensagem — é mapa para a fala, nunca a fala."""
+    titulo = a.title[len("Resumo — "):] if a.title.startswith("Resumo — ") else a.title
+    i = a.resumo or {}
+    cab = f"🧾 resumo do LUCIEN · \"{titulo}\""
+    if i.get("apurado_ate_seq"):
+        cab += f" · apurado até #{i['apurado_ate_seq']} ({_dia(str(i.get('created_at') or ''))})"
+        partes = []
+        if int(i.get("novas") or 0):
+            partes.append(f"{i['novas']} mensagem(ns) depois")
+        if i.get("mudou"):
+            partes.append("uma afirmação mudou depois")
+        if partes:
+            cab += " · ATRASADO: " + ", ".join(partes)
+    return cab + " · texto de modelo; cada frase cita a mensagem — confira com `--ver`" + \
+        (f" › {a.anchor}" if a.anchor else "")

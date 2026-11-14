@@ -15,6 +15,10 @@ USO
                                           novos ou mudados (modelo padrão, pela assinatura)
     kobe-docs desfazer-ligacao <run_id>   desfaz uma rodada inteira do ligador
     kobe-docs listar --assunto <id>       os documentos ligados a um assunto (e à família)
+    kobe-docs conferencia <doc>           o que a conferência contra a tabela de fatos achou (F7.3)
+    kobe-docs conferir [--limite N] [--retomar <run>] [--por-hora N]
+    kobe-docs desfazer-conferencia <run_id>
+    kobe-docs conferencias exportar|importar <arquivo.json>   laboratório → produção
 
 `<doc>` é o número do documento (coluna `id` do `listar`) ou o caminho relativo
 (`casa:topics/x/y.md`, ou só o fim dele quando for único).
@@ -70,6 +74,18 @@ def main(argv=None) -> int:
     lg.add_argument("--limite-lotes", type=int, default=None)
     dl = sub.add_parser("desfazer-ligacao")
     dl.add_argument("run_id")
+    cf = sub.add_parser("conferencia", help="o que a conferência achou num documento")
+    cf.add_argument("doc")
+    co = sub.add_parser("conferir", help="confere documentos contra a tabela de fatos")
+    co.add_argument("--limite", type=int, default=None, help="máximo de chamadas")
+    co.add_argument("--retomar", default=None)
+    co.add_argument("--por-hora", type=int, default=None)
+    co.add_argument("--seguir", action="store_true")
+    dc = sub.add_parser("desfazer-conferencia")
+    dc.add_argument("run_id")
+    ce = sub.add_parser("conferencias")
+    ce.add_argument("acao", choices=("exportar", "importar"))
+    ce.add_argument("arquivo")
     d = sub.add_parser("desfecho")
     d.add_argument("doc")
     d.add_argument("desfecho")
@@ -131,6 +147,51 @@ def main(argv=None) -> int:
     if args.cmd in ("ligar", "desfazer-ligacao") or (args.cmd == "listar" and args.assunto):
         return _ligacao(args, cfg, kobe_home)
 
+    if args.cmd in ("conferir", "desfazer-conferencia", "conferencias"):
+        return _conferencia(args, cfg, kobe_home)
+
+    if args.cmd == "conferencia":
+        docs = _resolver_doc(db, args.doc)
+        if len(docs) != 1:
+            print(f"kobe-docs: '{args.doc}' casa com {len(docs)} documento(s) — use o número.",
+                  file=sys.stderr)
+            return 2
+        from bot.lucien import conferencia_docs as cd
+
+        did = int(docs[0]["id"])
+        ks = db.query(
+            "SELECT k.verdict, k.itens, k.itens_recusados, k.checked_at, l.title,"
+            "       (k.doc_sha256 IS DISTINCT FROM s.sha256) AS doc_mudou"
+            "  FROM doc_checks k JOIN lucien_subjects l ON l.id = k.subject_id"
+            "  JOIN doc_sources s ON s.id = k.doc_id"
+            " WHERE k.doc_id = %s AND k.status = 'vigente' ORDER BY k.checked_at DESC", (did,))
+        print(f"{docs[0]['root']}:{docs[0]['rel_path']}")
+        if not ks:
+            print("ainda não conferido — ou não há afirmação nos assuntos dele para conferir.")
+            return 0
+        print("(conferência feita por um MODELO contra a tabela de fatos; nunca muda o "
+              "desfecho do documento. Confira a fala com `kobe-remember --ver <número>`.)")
+        for k in ks:
+            # "consistente" é o nome interno; para quem lê, não é selo (13/11).
+            ver = {"consistente": "nenhum conflito encontrado (não é garantia de que está em dia)",
+                   "sem_relacao": "não trata do que a tabela de fatos registra",
+                   "tem_trecho_superado": "tem trecho superado",
+                   "contradiz_vigente": "contradiz o que vale hoje"}.get(k["verdict"], k["verdict"])
+            print(f"\n× assunto \"{k['title']}\" — {ver} · {cd._dia(k['checked_at'])}"
+                  + (" · o arquivo mudou depois" if k["doc_mudou"] else "")
+                  + (f" · {k['itens_recusados']} marcação(ões) descartada(s)"
+                     if k["itens_recusados"] else ""))
+            for i in k["itens"] or []:
+                rot = "SUPERADO" if i["tipo"] == "superado" else "CONTRADIZ O QUE VALE"
+                print(f"  - {rot} · trecho {i['trecho']}" + (f" ({i['ancora']})" if i.get("ancora") else ""))
+                # A citação literal é o que sustenta o item; o começo do trecho
+                # pode não conter a parte em conflito (M5, 05/11).
+                print(f"    documento: \"{i.get('citacao') or i['corpo']}\"")
+                print(f"    tabela: {i['afirmacao_texto']}  ←#{i['origem_seq']}")
+                if i.get("nota"):
+                    print(f"    nota do modelo: {i['nota']}")
+        return 0
+
     if args.cmd == "listar":
         onde, params = ["TRUE"], []
         if args.natureza:
@@ -176,6 +237,65 @@ def main(argv=None) -> int:
               f"{r['outcome']} (fala do operador #{r['origin_seq']})")
         return 0
     return 2
+
+
+def _conferencia(args, cfg, kobe_home) -> int:
+    """A conferência documento × tabela de fatos (F7.3): conexão do curador."""
+    import json
+
+    from bot.lucien import conferencia_docs as cd
+    from bot.lucien import store
+
+    try:
+        cx = store.conectar(cfg.database_url)
+    except Exception as exc:  # noqa: BLE001
+        print(f"kobe-docs: (FALHA DO INSTRUMENTO) banco: {exc}", file=sys.stderr)
+        return 3
+    try:
+        if not cd.tem_tabela(cx):
+            print("kobe-docs: a migration 017 não está aplicada neste banco.", file=sys.stderr)
+            return 2
+        if args.cmd == "conferir":
+            r = cd.rodar(cx, kobe_home=str(kobe_home), limite_chamadas=args.limite,
+                         run_id=args.retomar, ritmo_por_hora=args.por_hora, seguir=args.seguir,
+                         log=lambda m: print(m, flush=True))
+            print(r.resumo())
+            for f in r.falhas:
+                print(f"  FALHA PULADA: {f}")
+            if r.limite:
+                print(f"TETO DE USO: {r.erro}")
+            print(f"tokens: {r.tokens_in} de entrada · {r.tokens_out} de saída")
+            print(f"desfaz com: kobe-docs desfazer-conferencia {r.run_id}")
+            return 0 if r.erro is None else (4 if r.limite else 3)
+        if args.cmd == "desfazer-conferencia":
+            try:
+                d = cd.desfazer(cx, args.run_id)
+            except ValueError as exc:
+                cx.rollback()
+                print(f"kobe-docs: {exc}", file=sys.stderr)
+                return 2
+            cx.commit()
+            print(f"desfeita: {d['tirados']} conferência(s) tirada(s), {d['devolvidos']} "
+                  "devolvida(s) à vigência")
+            return 0
+        if args.acao == "exportar":
+            linhas = cd.exportar(cx)
+            Path(args.arquivo).write_text(json.dumps(linhas, ensure_ascii=False, default=str))
+            print(f"{len(linhas)} conferência(s) vigente(s) exportada(s) para {args.arquivo}")
+            return 0
+        run = store.abrir_rodada(cx, mode="conferencia", topic_id=None, lote=None,
+                                 model="importado")
+        cont = cd.importar(cx, json.loads(Path(args.arquivo).read_text()), run_id=run)
+        cx.cursor().execute(
+            "UPDATE lucien_runs SET finished_at = NOW(), ok = TRUE, doc_checks_written = %s,"
+            " doc_check_items_rejected = %s WHERE id = %s",
+            (cont["gravados"], cont["itens_descartados"], run))
+        cx.commit()
+        print(f"importado: {cont}")
+        print(f"desfaz com: kobe-docs desfazer-conferencia {run}")
+        return 0
+    finally:
+        cx.close()
 
 
 def _ligacao(args, cfg, kobe_home) -> int:

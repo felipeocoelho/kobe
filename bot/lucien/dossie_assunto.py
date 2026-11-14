@@ -224,7 +224,7 @@ def _cabecalho(cx, sid: str) -> list[str]:
 def _vigentes(cx, sid: str) -> list[str]:
     cur = cx.cursor()
     cur.execute(
-        "SELECT c.kind, c.statement, c.valid_from, c.source_seq, c.confidence,"
+        "SELECT c.id, c.kind, c.statement, c.valid_from, c.source_seq, c.confidence,"
         "       c.created_by, COALESCE(t.current_name, '?') AS topico,"
         "       m.audio_transcribed AS audio"
         "  FROM lucien_claims c JOIN topics t ON t.id = c.topic_id"
@@ -232,8 +232,10 @@ def _vigentes(cx, sid: str) -> list[str]:
         " WHERE c.subject_id = ANY(%s::uuid[]) AND c.status = 'vigente'"
         " ORDER BY c.valid_from DESC", (_fam(cx, sid),))
     por_tipo: dict[str, list[dict]] = {}
-    for r in cur.fetchall():
+    rows = cur.fetchall()
+    for r in rows:
         por_tipo.setdefault(r["kind"], []).append(r)
+    refs = _referentes(cx, [str(r["id"]) for r in rows])
     linhas = ["", "### O que vale hoje", ""]
     if not por_tipo:
         return linhas + ["_nada vigente neste assunto._"]
@@ -246,9 +248,33 @@ def _vigentes(cx, sid: str) -> list[str]:
                 extras.append("confiança baixa")
             if r["audio"]:
                 extras.append("origem em áudio")
+            if str(r["id"]) in refs:
+                extras.append("sobre o documento " + ", ".join(refs[str(r["id"])]))
             linhas.append(f"- **{rotulo}** {_data(r['valid_from'])} — {r['statement']}"
                           f"  ← {' · '.join(extras)}")
     return linhas
+
+
+def _referentes(cx, claim_ids: list[str]) -> dict[str, list[str]]:
+    """F7.3 — o documento de que cada afirmação trata (o referente), quando o
+    operador registrou. A origem continua sendo a fala; isto é o "sobre o quê"."""
+    if not claim_ids:
+        return {}
+    try:
+        cur = cx.cursor()
+        cur.execute("SELECT to_regclass('lucien_claim_referents') IS NOT NULL AS ok")
+        if not cur.fetchone()["ok"]:
+            return {}
+        cur.execute("SELECT r.claim_id, s.id, s.rel_path FROM lucien_claim_referents r"
+                    "  JOIN doc_sources s ON s.id = r.doc_id WHERE r.claim_id = ANY(%s::uuid[])",
+                    (claim_ids,))
+        out: dict[str, list[str]] = {}
+        for x in cur.fetchall():
+            out.setdefault(str(x["claim_id"]), []).append(
+                f"`{x['rel_path'].rsplit('/', 1)[-1]}` (doc {x['id']})")
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _mudancas(cx, sid: str) -> list[str]:
@@ -359,6 +385,38 @@ def _origens_fora_da_conversa(cx, sid: str) -> list[str]:
     return linhas
 
 
+# F7.3 — o resumo do LUCIEN, logo depois do cabeçalho. Ele é GERADO sem teto
+# (decisão do operador, 03/11); aqui é só a EXIBIÇÃO, com fatia própria do teto
+# do turno, para não tirar da conversa e das afirmações o espaço que elas
+# precisam. A M4 da F7.3 calibrou a fatia; o que não cabe diz onde está o
+# completo. Seção 0 do `_cortar`: não é cortada — por isso a fatia.
+RESUMO_FATIA_PADRAO = 4000
+RESUMO_FATIA_LARGO = 700      # numa pergunta larga: o carimbo e a "Em uma linha"
+
+
+def resumo_fatia() -> int:
+    import os
+
+    try:
+        return max(500, int(os.environ.get("SUBJECT_SUMMARY_FATIA") or RESUMO_FATIA_PADRAO))
+    except ValueError:
+        return RESUMO_FATIA_PADRAO
+
+
+def _resumo(cx, sid: str, fatia: int) -> list[str]:
+    try:
+        from bot.lucien import resumo_assunto
+
+        cur = cx.cursor()
+        cur.execute("SELECT title FROM lucien_subjects WHERE id = %s", (sid,))
+        r = cur.fetchone()
+        return resumo_assunto.secao_dossie(cx, sid, fatia=fatia,
+                                           titulo_para_comando=r["title"] if r else "")
+    except Exception:  # noqa: BLE001 — sem resumo, o dossiê sai como antes
+        logger.exception("dossiê: falha ao ler o resumo de %s", sid)
+        return []
+
+
 def _cortar(secoes: list[list[str]], teto: int) -> list[str]:
     """Corta de trás para a frente — a conversa primeiro, depois o que mudou,
     por último o que vale hoje — e diz quanto ficou de fora. Cada seção guarda
@@ -406,10 +464,11 @@ def montar(cx, subject_ids: list[str], *, teto: int = TETO_CHARS) -> str:
             n_conv = sum(x.count("#") for x in conv[4:])
             rodape_um = ["", f"_mais: {n_mud} item(ns) que não valem mais · {n_conv} "
                          "mensagem(ns) de origem — peça este assunto sozinho para ver._"]
-            secoes = [_cabecalho(cx, sid), _vigentes(cx, sid), rodape_um, []]
+            secoes = [_cabecalho(cx, sid) + _resumo(cx, sid, min(RESUMO_FATIA_LARGO, por_um // 3)),
+                      _vigentes(cx, sid), rodape_um, []]
         else:
-            secoes = [_cabecalho(cx, sid) + _subassuntos(cx, sid), _vigentes(cx, sid),
-                      _mudancas(cx, sid)]
+            secoes = [_cabecalho(cx, sid) + _resumo(cx, sid, min(resumo_fatia(), por_um // 3))
+                      + _subassuntos(cx, sid), _vigentes(cx, sid), _mudancas(cx, sid)]
             secoes.append(_conversa_ou_lista(cx, sid, secoes_antes=secoes, teto=por_um))
         partes.append("\n".join(_cortar(secoes, por_um)))
     if fora:
@@ -575,7 +634,9 @@ def documentos_ligados(cx, subject_ids: list[str], *, limite: int = MAX_LIGADOS,
     try:
         if not ligador_docs.ativo(cx):
             return [], set()
-        rows = ligador_docs.documentos_do_assunto(cx, subject_ids)
+        # O resumo do próprio assunto (ligado por autoria) já abre o dossiê.
+        rows = [r for r in ligador_docs.documentos_do_assunto(cx, subject_ids)
+                if r["nature"] != "resumo_lucien"]
     except Exception as exc:  # noqa: BLE001
         cx.rollback()
         return (["", "### Documentos deste assunto", "",
@@ -593,6 +654,7 @@ def documentos_ligados(cx, subject_ids: list[str], *, limite: int = MAX_LIGADOS,
     except Exception:  # noqa: BLE001 — sem desfecho e caminho, o rótulo ainda sai
         cx.rollback()
     origem = {int(r["id"]): r for r in mostra}
+    sem_conferencia = _nota_sem_conferencia(cx, subject_ids)
     linhas = ["", f"### Documentos deste assunto ({len(rows)})", "",
               "_ligados ao assunto pelo curador (um modelo leu cada documento e julgou que "
               "ele é sobre isto). O que um documento diz não é fala nem decisão: cite pelo "
@@ -607,12 +669,36 @@ def documentos_ligados(cx, subject_ids: list[str], *, limite: int = MAX_LIGADOS,
             nota = " · ligado pelo operador"
         if r["versao_velha"]:
             nota += " · o arquivo mudou depois da ligação"
+        if sem_conferencia and not a.conferencia:
+            nota += f" · {sem_conferencia}"
         titulo = f" — {a.title}" if a.title and a.title != a.rel_path.rsplit('/', 1)[-1] else ""
         linhas.append(f"- {dq.rotulo(a)}{onde}{nota}{titulo}")
     if len(rows) > limite:
         linhas.append(f"- _e mais {len(rows) - limite}: `kobe-docs listar --assunto "
                       f"{subject_ids[0][:8]}`_")
     return linhas, {int(r["id"]) for r in rows}
+
+
+def _nota_sem_conferencia(cx, subject_ids: list[str]) -> str:
+    """F7.3 — o que dizer de um documento ligado SEM conferência: se o assunto
+    não tem afirmação, não há o que conferir (nunca "conferido"); se tem, ainda
+    não foi conferido. Chave desligada: nada."""
+    try:
+        from bot.lucien import conferencia_docs
+
+        if not conferencia_docs.ativo(cx):
+            return ""
+        fam: set[str] = set()
+        for sid in subject_ids:
+            fam |= set(_fam(cx, sid))
+        cur = cx.cursor()
+        cur.execute("SELECT COUNT(*) AS n FROM lucien_claims WHERE subject_id = ANY(%s::uuid[])",
+                    (list(fam),))
+        n = int(cur.fetchone()["n"])
+    except Exception:  # noqa: BLE001
+        return ""
+    return ("ainda não conferido contra a tabela de fatos" if n
+            else "não há afirmação neste assunto para conferir")
 
 
 def documentos_da_busca(cx, frase: str, *, buscar=None, limite: int = MAX_DOCUMENTOS,

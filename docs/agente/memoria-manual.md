@@ -106,6 +106,20 @@ a mesma (literal, palavra, sentido) e o piso é próprio. Cada resultado traz:
 | 📎 documento seu | todo o resto que está em `topics/<slug>/` | *"o documento Y diz…"* |
 | … · só listado — conteúdo NÃO lido | PDF, Word, planilha, imagem, HTML | só o nome foi achado; não afirme o conteúdo |
 | … · o arquivo saiu do disco | o texto ficou preservado no índice | cite normalmente, avisando |
+| 🧾 resumo do LUCIEN · apurado até #N (F7.3) | o resumo de uma conversa ou tema, escrito por um MODELO; cada frase cita a mensagem. Sai numa **linha própria** (até 2), fora dos documentos | é **mapa**, não fala: use para achar as mensagens e cite pelo `#número` depois de conferir com `--ver`. Se vier **ATRASADO**, o que veio depois não está nele |
+
+**A conferência (F7.3).** O rótulo de um documento pode trazer uma nota do curador,
+que leu o documento junto das afirmações do assunto:
+
+| nota | o que fazer |
+|---|---|
+| conferido em dd/mm: nenhum conflito encontrado — não é garantia de que está em dia | **não é selo**: cite pelo rótulo, como qualquer documento. A conferência só garante o que ela marca; não marcar nada não prova que o documento está em dia |
+| ⚠ conferido em dd/mm: N trecho(s) superado(s) / contradiz(em) o que vale hoje | **antes de citar o documento, rode `bot/bin/kobe-docs conferencia <id>`**: ele mostra o trecho, a afirmação e o `#número`. Nunca apresente como valendo um trecho que a conferência marcou como superado — diga o que entrou no lugar |
+| … (conferência anterior à última mudança — refazendo) | o documento ou a tabela mudaram depois; trate a nota como provisória |
+
+A conferência é **julgamento de modelo**, como a ligação: ela **nunca** muda o
+desfecho de um plano (isso continua só por `kobe-docs desfecho` com a fala do
+operador).
 
 - **O veredito da EVIDÊNCIA não muda.** Mas quando a conversa não acha a fala e há
   documento, o carimbo é **`SEM REGISTRO na fala literal — MAS HÁ DOCUMENTO`**:
@@ -133,6 +147,16 @@ afirmação continua com o tópico dela, e o dossiê rotula de onde veio cada um
 
 ### Como ler o dossiê
 
+- **Resumo (LUCIEN)** (F7.3) — vem logo depois do cabeçalho: a fotografia do
+  assunto, escrita por um **modelo**, com o carimbo *"apurado até #N"*. Cada frase
+  cita a mensagem de onde veio (o código conferiu um trecho literal dela). Use para
+  se situar rápido; **cite pela fala**, não pelo resumo. Se vier **ATRASADO**, as
+  mensagens depois de N estão na conversa abaixo, e quando uma afirmação mudou
+  depois, **o que vale hoje (logo abaixo) manda sobre o resumo**. Resumo longo
+  aparece cortado com o caminho do completo: `bot/bin/kobe-assunto resumo
+  "<título>"` (há também a cópia de leitura em `user-data/lucien/resumos/`).
+  Tema sem conversa, ou conversa nova que o curador ainda não leu, não tem resumo
+  — não é falha.
 - **O que vale hoje** — decisões, preferências, pendências e fatos vigentes, cada
   um com `#número`. É ESTADO curado: confira a fala com `kobe-remember --ver` antes
   de afirmar que algo foi decidido.
@@ -161,7 +185,12 @@ afirmação continua com o tópico dela, e o dossiê rotula de onde veio cada um
   assunto (e às conversas dentro dele): um modelo leu cada documento e julgou que
   ele é sobre isto. É julgamento de modelo, não decisão: cite cada um pelo rótulo
   da natureza (ver "A quarta camada" acima). "O arquivo mudou depois da ligação"
-  quer dizer que a leitura é de uma versão anterior.
+  quer dizer que a leitura é de uma versão anterior. A nota da **conferência**
+  (⚠) aponta trecho que ficou para trás em relação à tabela de fatos. **Não existe
+  selo de "em dia"**: "nenhum conflito encontrado", "ainda não conferido" e "não há
+  afirmação neste assunto para conferir" querem dizer só isso — nenhum garante que
+  o documento vale hoje. Uma afirmação com "sobre o documento X" foi registrada com o
+  documento como referente: a origem continua sendo a fala.
 - **Documentos também achados pela busca** — até 3 que a busca acha com a frase do
   operador e não estão ligados (sem ligação nenhuma, a seção se chama só
   **Documentos** e traz até 5). Leia e julgue, como no complemento da conversa.

@@ -344,7 +344,8 @@ def _buscar_docs(db, assunto, r, args):
 
 
 def _tem_docs(d) -> bool:
-    return bool(d is not None and d.veredito in ("ACHOU", "MENCAO_LITERAL") and d.achados)
+    return bool(d is not None and d.veredito in ("ACHOU", "MENCAO_LITERAL")
+                and (d.achados or getattr(d, "resumos", None)))
 
 
 def _imprimir_docs(d) -> None:
@@ -387,6 +388,18 @@ def _imprimir_docs(d) -> None:
             pernas.append("literal")
         print(f"   ({' · '.join(pernas)})" + (f" · abrir: `{a.caminho}`" if a.caminho else ""))
         print()
+    resumos = getattr(d, "resumos", None) or []
+    if resumos:
+        print("── RESUMOS DO LUCIEN — texto de modelo; cada frase cita a mensagem de origem."
+              " É mapa para a fala, não a fala: cite pelo #número depois de conferir. ──")
+        print()
+        for a in resumos:
+            print(_rotulo_doc(a))
+            if a.corpo:
+                print(f'   "{_cortar(a.corpo)}"')
+            print(f"   abrir inteiro: `kobe-assunto resumo \"{a.title.replace('Resumo — ', '', 1)}\"`"
+                  + (f" · arquivo: `{a.caminho}`" if a.caminho else ""))
+            print()
     print("(Cite cada documento PELO RÓTULO: 📄 \"a sala propôs… — desfecho X\", 📝 \"o agente "
           "anotou…\", 📎/📚 \"o documento diz…\". Um documento NÃO é decisão: um plano de "
           "desfecho DESCONHECIDO não pode ser dito como aprovado.)")

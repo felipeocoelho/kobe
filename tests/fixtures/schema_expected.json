@@ -32,7 +32,8 @@
     "013",
     "014",
     "015",
-    "016"
+    "016",
+    "017"
   ],
   "tables": {
     "contacts": {
@@ -212,6 +213,206 @@
         {
           "name": "contacts_tipo_check",
           "definition": "CHECK ((tipo = ANY (ARRAY['pessoa'::text, 'grupo'::text])))"
+        }
+      ]
+    },
+    "doc_checks": {
+      "columns": [
+        {
+          "position": 1,
+          "attnum": 1,
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "uuid_generate_v4()",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 2,
+          "attnum": 2,
+          "name": "doc_id",
+          "type": "bigint",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 3,
+          "attnum": 3,
+          "name": "subject_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 4,
+          "attnum": 4,
+          "name": "doc_sha256",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 5,
+          "attnum": 5,
+          "name": "verdict",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 6,
+          "attnum": 6,
+          "name": "itens",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'[]'::jsonb",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 7,
+          "attnum": 7,
+          "name": "itens_recusados",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 8,
+          "attnum": 8,
+          "name": "claims_ate",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 9,
+          "attnum": 9,
+          "name": "status",
+          "type": "text",
+          "nullable": false,
+          "default": "'vigente'::text",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 10,
+          "attnum": 10,
+          "name": "model",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 11,
+          "attnum": 11,
+          "name": "run_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 12,
+          "attnum": 12,
+          "name": "checked_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 13,
+          "attnum": 13,
+          "name": "replaced_at",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 14,
+          "attnum": 14,
+          "name": "replaced_run_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "doc_checks_pkey",
+          "definition": "CREATE UNIQUE INDEX doc_checks_pkey ON public.doc_checks USING btree (id)"
+        },
+        {
+          "name": "idx_doc_checks_doc",
+          "definition": "CREATE INDEX idx_doc_checks_doc ON public.doc_checks USING btree (doc_id) WHERE (status = 'vigente'::text)"
+        },
+        {
+          "name": "idx_doc_checks_replaced_run",
+          "definition": "CREATE INDEX idx_doc_checks_replaced_run ON public.doc_checks USING btree (replaced_run_id) WHERE (replaced_run_id IS NOT NULL)"
+        },
+        {
+          "name": "idx_doc_checks_run",
+          "definition": "CREATE INDEX idx_doc_checks_run ON public.doc_checks USING btree (run_id)"
+        },
+        {
+          "name": "uq_doc_checks_vigente",
+          "definition": "CREATE UNIQUE INDEX uq_doc_checks_vigente ON public.doc_checks USING btree (doc_id, subject_id) WHERE (status = 'vigente'::text)"
+        }
+      ],
+      "constraints": [
+        {
+          "name": "doc_checks_doc_id_fkey",
+          "definition": "FOREIGN KEY (doc_id) REFERENCES doc_sources(id) ON DELETE CASCADE"
+        },
+        {
+          "name": "doc_checks_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "doc_checks_replaced_run_id_fkey",
+          "definition": "FOREIGN KEY (replaced_run_id) REFERENCES lucien_runs(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "doc_checks_run_id_fkey",
+          "definition": "FOREIGN KEY (run_id) REFERENCES lucien_runs(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "doc_checks_status_check",
+          "definition": "CHECK ((status = ANY (ARRAY['vigente'::text, 'substituido'::text])))"
+        },
+        {
+          "name": "doc_checks_subject_id_fkey",
+          "definition": "FOREIGN KEY (subject_id) REFERENCES lucien_subjects(id) ON DELETE CASCADE"
+        },
+        {
+          "name": "doc_checks_substituido_check",
+          "definition": "CHECK (((status = 'substituido'::text) = (replaced_at IS NOT NULL)))"
+        },
+        {
+          "name": "doc_checks_verdict_check",
+          "definition": "CHECK ((verdict = ANY (ARRAY['consistente'::text, 'tem_trecho_superado'::text, 'contradiz_vigente'::text, 'sem_relacao'::text])))"
         }
       ]
     },
@@ -737,7 +938,7 @@
         },
         {
           "name": "doc_sources_nature_check",
-          "definition": "CHECK ((nature = ANY (ARRAY['artefato_sala'::text, 'anotacao_agente'::text, 'base_topico'::text, 'material_operador'::text])))"
+          "definition": "CHECK ((nature = ANY (ARRAY['artefato_sala'::text, 'anotacao_agente'::text, 'base_topico'::text, 'material_operador'::text, 'resumo_lucien'::text])))"
         },
         {
           "name": "doc_sources_pkey",
@@ -1122,6 +1323,130 @@
         {
           "name": "lucien_claim_evidence_pkey",
           "definition": "PRIMARY KEY (claim_id, message_id)"
+        }
+      ]
+    },
+    "lucien_claim_referents": {
+      "columns": [
+        {
+          "position": 1,
+          "attnum": 1,
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "uuid_generate_v4()",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 2,
+          "attnum": 2,
+          "name": "claim_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 3,
+          "attnum": 3,
+          "name": "doc_id",
+          "type": "bigint",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 4,
+          "attnum": 4,
+          "name": "doc_sha256",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 5,
+          "attnum": 5,
+          "name": "trecho",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 6,
+          "attnum": 6,
+          "name": "created_by",
+          "type": "text",
+          "nullable": false,
+          "default": "'operador'::text",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 7,
+          "attnum": 7,
+          "name": "run_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 8,
+          "attnum": 8,
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()",
+          "identity": null,
+          "collation": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_claim_referents_doc",
+          "definition": "CREATE INDEX idx_claim_referents_doc ON public.lucien_claim_referents USING btree (doc_id)"
+        },
+        {
+          "name": "lucien_claim_referents_claim_id_doc_id_key",
+          "definition": "CREATE UNIQUE INDEX lucien_claim_referents_claim_id_doc_id_key ON public.lucien_claim_referents USING btree (claim_id, doc_id)"
+        },
+        {
+          "name": "lucien_claim_referents_pkey",
+          "definition": "CREATE UNIQUE INDEX lucien_claim_referents_pkey ON public.lucien_claim_referents USING btree (id)"
+        }
+      ],
+      "constraints": [
+        {
+          "name": "lucien_claim_referents_claim_id_doc_id_key",
+          "definition": "UNIQUE (claim_id, doc_id)"
+        },
+        {
+          "name": "lucien_claim_referents_claim_id_fkey",
+          "definition": "FOREIGN KEY (claim_id) REFERENCES lucien_claims(id) ON DELETE CASCADE"
+        },
+        {
+          "name": "lucien_claim_referents_created_by_check",
+          "definition": "CHECK ((created_by = ANY (ARRAY['operador'::text, 'lucien'::text])))"
+        },
+        {
+          "name": "lucien_claim_referents_doc_id_fkey",
+          "definition": "FOREIGN KEY (doc_id) REFERENCES doc_sources(id) ON DELETE CASCADE"
+        },
+        {
+          "name": "lucien_claim_referents_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "lucien_claim_referents_run_id_fkey",
+          "definition": "FOREIGN KEY (run_id) REFERENCES lucien_runs(id) ON DELETE SET NULL"
         }
       ]
     },
@@ -1916,6 +2241,66 @@
           "default": "0",
           "identity": null,
           "collation": null
+        },
+        {
+          "position": 27,
+          "attnum": 27,
+          "name": "summaries_written",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 28,
+          "attnum": 28,
+          "name": "summaries_refused",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 29,
+          "attnum": 29,
+          "name": "sentences_accepted",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 30,
+          "attnum": 30,
+          "name": "sentences_rejected",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 31,
+          "attnum": 31,
+          "name": "doc_checks_written",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 32,
+          "attnum": 32,
+          "name": "doc_check_items_rejected",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
         }
       ],
       "indexes": [
@@ -1931,7 +2316,7 @@
       "constraints": [
         {
           "name": "lucien_runs_mode_check",
-          "definition": "CHECK ((mode = ANY (ARRAY['incremental'::text, 'reconstruction'::text, 'assuntos'::text, 'marcacao'::text, 'documentos'::text])))"
+          "definition": "CHECK ((mode = ANY (ARRAY['incremental'::text, 'reconstruction'::text, 'assuntos'::text, 'marcacao'::text, 'documentos'::text, 'resumos'::text, 'conferencia'::text, 'ratificacao'::text])))"
         },
         {
           "name": "lucien_runs_pkey",
@@ -3052,6 +3437,228 @@
         {
           "name": "sessions_topic_id_fkey",
           "definition": "FOREIGN KEY (topic_id) REFERENCES topics(id)"
+        }
+      ]
+    },
+    "subject_summaries": {
+      "columns": [
+        {
+          "position": 1,
+          "attnum": 1,
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "uuid_generate_v4()",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 2,
+          "attnum": 2,
+          "name": "subject_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 3,
+          "attnum": 3,
+          "name": "version",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 4,
+          "attnum": 4,
+          "name": "status",
+          "type": "text",
+          "nullable": false,
+          "default": "'vigente'::text",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 5,
+          "attnum": 5,
+          "name": "apurado_ate_seq",
+          "type": "bigint",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 6,
+          "attnum": 6,
+          "name": "claims_ate",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 7,
+          "attnum": 7,
+          "name": "body",
+          "type": "jsonb",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 8,
+          "attnum": 8,
+          "name": "texto",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 9,
+          "attnum": 9,
+          "name": "frases_aceitas",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 10,
+          "attnum": 10,
+          "name": "frases_recusadas",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 11,
+          "attnum": 11,
+          "name": "recusas",
+          "type": "jsonb",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 12,
+          "attnum": 12,
+          "name": "entrada_chars",
+          "type": "integer",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 13,
+          "attnum": 13,
+          "name": "model",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 14,
+          "attnum": 14,
+          "name": "run_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 15,
+          "attnum": 15,
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()",
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 16,
+          "attnum": 16,
+          "name": "replaced_at",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        },
+        {
+          "position": 17,
+          "attnum": 17,
+          "name": "replaced_run_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "identity": null,
+          "collation": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_subject_summaries_assunto",
+          "definition": "CREATE INDEX idx_subject_summaries_assunto ON public.subject_summaries USING btree (subject_id, created_at DESC)"
+        },
+        {
+          "name": "idx_subject_summaries_replaced_run",
+          "definition": "CREATE INDEX idx_subject_summaries_replaced_run ON public.subject_summaries USING btree (replaced_run_id) WHERE (replaced_run_id IS NOT NULL)"
+        },
+        {
+          "name": "idx_subject_summaries_run",
+          "definition": "CREATE INDEX idx_subject_summaries_run ON public.subject_summaries USING btree (run_id)"
+        },
+        {
+          "name": "subject_summaries_pkey",
+          "definition": "CREATE UNIQUE INDEX subject_summaries_pkey ON public.subject_summaries USING btree (id)"
+        },
+        {
+          "name": "uq_subject_summaries_vigente",
+          "definition": "CREATE UNIQUE INDEX uq_subject_summaries_vigente ON public.subject_summaries USING btree (subject_id) WHERE (status = 'vigente'::text)"
+        }
+      ],
+      "constraints": [
+        {
+          "name": "subject_summaries_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "subject_summaries_replaced_run_id_fkey",
+          "definition": "FOREIGN KEY (replaced_run_id) REFERENCES lucien_runs(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "subject_summaries_run_id_fkey",
+          "definition": "FOREIGN KEY (run_id) REFERENCES lucien_runs(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "subject_summaries_status_check",
+          "definition": "CHECK ((status = ANY (ARRAY['vigente'::text, 'substituido'::text, 'recusado'::text])))"
+        },
+        {
+          "name": "subject_summaries_subject_id_fkey",
+          "definition": "FOREIGN KEY (subject_id) REFERENCES lucien_subjects(id) ON DELETE CASCADE"
+        },
+        {
+          "name": "subject_summaries_substituido_check",
+          "definition": "CHECK (((status = 'substituido'::text) = (replaced_at IS NOT NULL)))"
         }
       ]
     },

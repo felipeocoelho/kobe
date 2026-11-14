@@ -31,6 +31,13 @@ USO
     kobe-assunto marcar [--retomar <run_id>] [--limite-lotes N] [--topico <uuid>] [--de N --ate N]
     kobe-assunto desfazer-marcacao <run_id>
 
+    # o resumo por assunto (F7.3) — escrito pelo LUCIEN, cada frase com #número
+    kobe-assunto resumo "<assunto>"           # o resumo inteiro, com o aviso de atraso
+    kobe-assunto resumir [--carga] [--retomar <run_id>] [--limite N]
+    kobe-assunto desfazer-resumos <run_id>
+    kobe-assunto resumos status|arquivos      # contagem e fila | pasta de leitura = tabela
+    kobe-assunto resumos exportar|importar <arquivo.json>   # laboratório → produção
+
 `<id>` aceita o prefixo de 8 caracteres que `listar` mostra.
 
 COMO LER O DOSSIÊ
@@ -44,6 +51,10 @@ COMO LER O DOSSIÊ
 - Se a frase bater em **vários assuntos** (pergunta larga, ex.: "Highlander v3"),
   o dossiê junta todos. Se ela for **ambígua**, o comando LISTA os candidatos e
   sai com código 2 — pergunte ao operador qual, ou peça um deles pelo título.
+- **"Resumo (LUCIEN)"** (F7.3) é TEXTO DE UM MODELO, com carimbo "apurado até
+  #N". Cada frase cita a mensagem: é guia de leitura, nunca fonte. Se vier
+  ATRASADO, o que veio depois está na conversa abaixo; e o que vale hoje (a seção
+  de baixo) MANDA sobre o resumo quando os dois discordarem.
 - **Nada encontrado** (código 1) não é "não há registro": a busca de assunto vê
   só o que já foi agrupado. Rode `kobe-remember` com a mesma frase antes de
   concluir ausência.
@@ -126,6 +137,20 @@ def main(argv=None) -> int:
     p.add_argument("--topico", default=None)
     p.add_argument("--de", type=int, default=None); p.add_argument("--ate", type=int, default=None)
     p = sub.add_parser("desfazer-marcacao"); p.add_argument("run_id")
+    p = sub.add_parser("resumo"); p.add_argument("frase", nargs="+")
+    p = sub.add_parser("resumir")
+    p.add_argument("--retomar", default=None, help="run_id de uma carga a continuar")
+    p.add_argument("--limite", type=int, default=None, help="máximo de chamadas de modelo")
+    p.add_argument("--carga", action="store_true",
+                   help="sem esperar o fim do episódio (todo atrasado entra)")
+    p.add_argument("--por-hora", type=int, default=None,
+                   help="espaça as chamadas (a carga inicial roda a 20 por hora)")
+    p.add_argument("--seguir", action="store_true",
+                   help="erro que não é teto de uso não para: tenta de novo assunto a assunto e pula")
+    p = sub.add_parser("desfazer-resumos"); p.add_argument("run_id")
+    p = sub.add_parser("resumos")
+    p.add_argument("acao", choices=("status", "exportar", "importar", "arquivos"))
+    p.add_argument("arquivo", nargs="?", help="JSON de exportar/importar")
     args = ap.parse_args(argv)
 
     from bot.lucien import agrupamento, assuntos, dossie_assunto, store
@@ -264,6 +289,99 @@ def main(argv=None) -> int:
             print(f"desfeito: {r['marcacoes_desfeitas']} marcação(ões) tirada(s), "
                   f"{r['assuntos_arquivados']} assunto(s) arquivado(s). O texto das "
                   "mensagens nunca foi tocado.")
+            return 0
+
+        if args.cmd == "resumo":
+            from bot.lucien import resumo_assunto, resumo_copias
+
+            frase = " ".join(args.frase)
+            cands, seguro = dossie_assunto.resolver(cx, frase)
+            if not cands or not seguro or len(cands) > 1:
+                print(f"\"{frase}\" não nomeia UM assunto. Rode `kobe-assunto ver` com a "
+                      "frase para ver os candidatos e peça um pelo título.")
+                return 2 if cands else 1
+            s = resumo_assunto.situacao(cx, cands[0].id)
+            if not s:
+                print(f"\"{cands[0].title}\" ainda não tem resumo vigente (tema sem conversa "
+                      "não ganha resumo; conversa nova espera o curador). O dossiê "
+                      "(`kobe-assunto ver`) mostra o que vale e a conversa.")
+                return 1
+            if s["atrasado"]:
+                print(f"> ATRASADO: {s['novas']} mensagem(ns) depois de #{s['apurado_ate_seq']}"
+                      + (" · uma afirmação mudou depois" if s["afirmacoes_mudaram"] else "")
+                      + " — o dossiê mostra o que veio depois.\n")
+            print(s["texto"])
+            print(f"\n_arquivo de leitura: `{resumo_copias.caminho_relativo(cx, cands[0].id)}`_")
+            return 0
+
+        if args.cmd == "resumir":
+            from bot.lucien import resumo_assunto, resumo_copias
+
+            kobe_home = os.environ.get("KOBE_HOME") or str(Path(__file__).resolve().parents[2])
+            kw = {"quieto_s": 0} if args.carga else {}
+            rel = resumo_assunto.rodar(cx, kobe_home=kobe_home, limite_chamadas=args.limite,
+                                       run_id=args.retomar, ritmo_por_hora=args.por_hora,
+                                       seguir=args.seguir,
+                                       log=lambda m: print(m, flush=True), **kw)
+            print(rel.resumo())
+            if rel.grandes_demais:
+                print("  grandes demais para uma chamada: " + "; ".join(rel.grandes_demais))
+            for f in rel.falhas:
+                print(f"  FALHA PULADA: {f}")
+            if rel.limite:
+                print(f"TETO DE USO: {rel.erro}")
+            print(f"tokens: {rel.tokens_in} de entrada · {rel.tokens_out} de saída")
+            print(f"arquivos de leitura: {resumo_copias.sincronizar_arquivos(cx, kobe_home)}")
+            print(f"retoma com: kobe-assunto resumir --carga --retomar {rel.run_id}")
+            print(f"desfaz com: kobe-assunto desfazer-resumos {rel.run_id}")
+            return 0 if rel.erro is None else (4 if rel.limite else 3)
+
+        if args.cmd == "desfazer-resumos":
+            from bot.lucien import resumo_assunto, resumo_copias
+
+            r = resumo_assunto.desfazer(cx, args.run_id)
+            cx.commit()
+            kobe_home = os.environ.get("KOBE_HOME") or str(Path(__file__).resolve().parents[2])
+            a = resumo_copias.sincronizar_arquivos(cx, kobe_home)
+            print(f"desfeito: {r['tirados']} versão(ões) tirada(s), {r['devolvidos']} "
+                  f"devolvida(s) à vigência, {r['assuntos']} assunto(s). Arquivos: {a}")
+            return 0
+
+        if args.cmd == "resumos":
+            import json as _json
+
+            from bot.lucien import resumo_assunto, resumo_copias, store as _store
+
+            kobe_home = os.environ.get("KOBE_HOME") or str(Path(__file__).resolve().parents[2])
+            if args.acao == "status":
+                cur = cx.cursor()
+                cur.execute("SELECT status, COUNT(*) AS n FROM subject_summaries GROUP BY 1")
+                print({r["status"]: r["n"] for r in cur.fetchall()})
+                p = resumo_assunto.pendentes(cx)
+                print(f"na fila: {len(p['conversas'])} conversa(s), {len(p['temas'])} tema(s)")
+                return 0
+            if args.acao == "arquivos":
+                print(resumo_copias.sincronizar_arquivos(cx, kobe_home))
+                return 0
+            if not args.arquivo:
+                raise ValueError("diga o arquivo JSON")
+            if args.acao == "exportar":
+                linhas = resumo_assunto.exportar(cx)
+                Path(args.arquivo).write_text(_json.dumps(linhas, ensure_ascii=False, default=str))
+                print(f"{len(linhas)} resumo(s) vigente(s) exportado(s) para {args.arquivo}")
+                return 0
+            linhas = _json.loads(Path(args.arquivo).read_text())
+            run = _store.abrir_rodada(cx, mode="resumos", topic_id=None, lote=None,
+                                      model="importado")
+            cont = resumo_assunto.importar(cx, linhas, run_id=run)
+            cx.cursor().execute(
+                "UPDATE lucien_runs SET finished_at = NOW(), ok = TRUE, summaries_written = %s,"
+                " summaries_refused = %s, sentences_rejected = %s WHERE id = %s",
+                (cont["gravados"], cont["recusados"], cont["frases_descartadas"], run))
+            cx.commit()
+            print(f"importado: {cont}")
+            print(f"arquivos de leitura: {resumo_copias.sincronizar_arquivos(cx, kobe_home)}")
+            print(f"desfaz com: kobe-assunto desfazer-resumos {run}")
             return 0
 
         if args.cmd == "desfazer-agrupamento":

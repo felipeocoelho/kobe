@@ -426,3 +426,53 @@ def corrigir(cx, claim_id: str, *, novo_texto: str, origem: dict, frase: str,
                        {**detalhe, "por": novo}, None, actor="operador")
     return {"id": claim_id, "novo": novo, "evento": ev, "evento_criado": ev_criado,
             "status": "superada", "statement": texto}
+
+
+# ── F7.3: o documento como REFERENTE (#4134/#4136) ────────────────────────
+
+
+def resolver_documento(cx, ref: str) -> dict:
+    """Um documento do catálogo pelo número, por `raiz:caminho` ou pelo fim do
+    caminho — desde que seja UM só. Recusa o resto (nunca adivinha)."""
+    ref = (ref or "").strip()
+    cur = cx.cursor()
+    if ref.isdigit():
+        cur.execute("SELECT id, root, rel_path, sha256 FROM doc_sources WHERE id = %s", (int(ref),))
+    elif ":" in ref:
+        root, rel = ref.split(":", 1)
+        cur.execute("SELECT id, root, rel_path, sha256 FROM doc_sources"
+                    " WHERE root = %s AND rel_path = %s", (root, rel))
+    else:
+        cur.execute("SELECT id, root, rel_path, sha256 FROM doc_sources WHERE rel_path LIKE %s"
+                    " LIMIT 5", ("%" + ref,))
+    rs = cur.fetchall()
+    if len(rs) != 1:
+        raise PortaRecusou(
+            f"'{ref}' casa com {len(rs)} documento(s) — use o número (`kobe-docs listar`)"
+            + ("" if not rs else ": " + ", ".join(f"{r['id']} {r['root']}:{r['rel_path']}"
+                                                  for r in rs)))
+    return rs[0]
+
+
+def ligar_referente(cx, claim_id: str, doc_ref: str, *, trecho: Optional[str] = None,
+                    created_by: str = "operador", run_id: Optional[str] = None) -> dict[str, Any]:
+    """Registra que a afirmação é SOBRE o documento (o que estava na mesa quando o
+    operador falou). A ORIGEM continua sendo a fala dele — isto não a substitui,
+    e `lucien_claims` não muda. Não commita. Repetir não duplica."""
+    cur = cx.cursor()
+    cur.execute("SELECT to_regclass('lucien_claim_referents') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        raise PortaRecusou("a migration 017 não está aplicada neste banco")
+    cur.execute("SELECT id FROM lucien_claims WHERE id = %s", (claim_id,))
+    if not cur.fetchone():
+        raise PortaRecusou(f"afirmação {claim_id} não existe")
+    doc = resolver_documento(cx, doc_ref)
+    cur.execute(
+        "INSERT INTO lucien_claim_referents (claim_id, doc_id, doc_sha256, trecho, created_by,"
+        " run_id) VALUES (%s, %s, %s, %s, %s, %s)"
+        " ON CONFLICT (claim_id, doc_id) DO NOTHING RETURNING id",
+        (claim_id, doc["id"], doc["sha256"], (trecho or "").strip()[:1000] or None, created_by,
+         run_id))
+    novo = cur.fetchone()
+    return {"doc_id": int(doc["id"]), "documento": f"{doc['root']}:{doc['rel_path']}",
+            "novo": bool(novo)}

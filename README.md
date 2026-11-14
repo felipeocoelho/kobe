@@ -181,6 +181,30 @@ ou desconhecido). Só `.md`/`.txt` têm o conteúdo lido; PDF, Word e imagem sã
 achados pelo nome. `kobe-docs status` mostra o índice; `kobe-docs desfecho` registra
 o desfecho de um plano com o número da sua fala. Desligar: `DOC_INDEX_ENABLED=false`.
 
+### Resumo por assunto e documento conferido
+
+O curador escreve, em segundo plano, um **resumo** de cada conversa e de cada tema,
+em que cada frase cita o `#número` da mensagem de onde veio. O código confere um
+trecho literal de cada frase na mensagem citada, e a frase que não confere sai. O
+resumo leva o carimbo *"apurado até #N"*: se entrou mensagem depois, ou mudou uma
+afirmação, ele aparece **atrasado** e é refeito quando a conversa assenta. Ele abre o
+*"retoma o assunto"*, aparece no `kobe-remember` rotulado como texto de modelo, e tem
+uma cópia de leitura em `user-data/lucien/resumos/`. Essa cópia não deve ser editada,
+porque é regravada da tabela: para corrigir um resumo, corrija a afirmação.
+
+O curador também **confere os documentos** ligados a um assunto contra a tabela de
+fatos e marca o trecho que ficou para trás ou que contradiz o que vale hoje. O rótulo
+do documento passa a dizer isso. A conferência nunca muda o desfecho de um plano.
+Só existe o alerta ⚠. Documento sem conflito encontrado **não ganha selo de "em dia"**,
+porque não marcar nada não prova que ele vale hoje. Um fato ou uma pendência da tabela
+mais velhos que o documento não o acusam de contradizer: o documento mais novo pode ser
+justamente quem registrou o que a tabela não pegou. Decisão e preferência do operador
+continuam valendo contra documento novo.
+
+- **Carga inicial:** numa instalação que já tem histórico, rode `kobe-assunto resumir --carga --por-hora 20` e `kobe-docs conferir --por-hora 20`. As chamadas usam a cota da assinatura.
+- **Desfazer:** `kobe-assunto desfazer-resumos <run>` e `kobe-docs desfazer-conferencia <run>`.
+- **Desligar:** `SUBJECT_SUMMARY_ENABLED=false` e `DOC_CHECK_ENABLED=false`. Para tirar o resumo só do `kobe-remember`, `SUBJECT_SUMMARY_IN_SEARCH=false`.
+
 ## Keyko — o daemon de despertar por gatilho
 
 **Keyko** é o daemon (`systemd --user`) que acorda o agente por gatilho, sem depender

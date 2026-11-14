@@ -4,6 +4,97 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### feat(lucien): resumo por assunto e documento conferido contra a tabela de fatos (Highlander v3, F7.3) (2026-11-03)
+
+**Operador pediu:** F7.3 do Highlander v3 (`#4255`, `#4259`–`#4263`). São duas coisas:
+- conferir os documentos contra a tabela de fatos;
+- um resumo por assunto escrito pelo LUCIEN, em que cada frase cita o `#número`, com carimbo "apurado até #N", refeito só quando o assunto muda, e com carga inicial.
+
+O fechamento é tirar do `prompt.md` do Dev Kobe a instrução que manda criar arquivo após toda interação. O plano foi aprovado em 03/11 (~21h, "aprovo todas as recomendações"):
+- D1: dois níveis, conversa e tema, sem teto de tamanho;
+- D2: tabela como fonte, catálogo de documentos com vetor e arquivo de leitura;
+- D3: carga numa cópia da produção, medida lá e importada;
+- D4: piloto de 50 órfãos;
+- D5: metas passando, segue até a produção e para antes do repo público.
+
+**Por quê:** os arquivos antigos de `knowledge/kobe/` tinham valor (a fotografia consolidada de uma conversa) e um defeito: ninguém dizia quando eles envelheciam. O resumo novo diz isso sozinho, e a conferência marca o trecho de documento que a tabela de fatos já superou.
+**Foi feito:**
+- Migration `017_resumo_e_conferencia.sql`, aditiva e idempotente:
+  - **Tabelas novas.** `subject_summaries`: uma linha por versão, só uma vigente por assunto, com carimbo `apurado_ate_seq`/`claims_ate`, frases validadas em JSONB e `run_id`. `doc_checks`: o veredito por documento×assunto, com os trechos marcados. `lucien_claim_referents`: o documento que estava na mesa quando o operador falou.
+  - **`doc_sources.nature`** passa a aceitar `resumo_lucien`.
+  - **`lucien_runs`** ganha os modos `resumos`, `conferencia` e `ratificacao`, mais seis contadores.
+  - **`lucien_claims` não muda**, e `source_message_id NOT NULL` fica como está.
+  - A referência `tests/fixtures/schema_expected.json` foi regenerada.
+- `bot/lucien/resumo_assunto.py`: o **resumo por assunto**.
+  - **Dois níveis.** A conversa é resumida a partir das mensagens marcadas, inteiras (as partes de outro assunto vêm recolhidas), mais as afirmações nascidas nelas com o estado de hoje. O tema é resumido a partir dos resumos JÁ CONFERIDOS das conversas dele e das afirmações da família. Sem teto de tamanho.
+  - **Validação frase a frase, pelo código.** Cada frase traz seção, texto, `#número`(s) e um trecho literal. O trecho tem que estar numa das mensagens citadas (comparação normalizada: aspas, travessões, markdown, caixa, espaços; reticências separam pedaços, todos na mesma mensagem). Frase que cita mensagem fora do assunto, sem número ou de seção desconhecida sai, com o motivo guardado em `recusas`. Se mais da metade sai, o resumo é **recusado**. Duas recusas no mesmo ponto tiram o assunto da fila até entrar mensagem nova.
+  - **Atraso é conta.** Mensagem nova depois de `apurado_ate_seq`, ou afirmação da família que se moveu depois de `claims_ate`, deixa o resumo atrasado. A conversa é refeita quando fica parada 6 h (fim do episódio) ou junta 25 mensagens novas. O tema é refeito quando uma conversa dele foi refeita ou uma afirmação mudou, e nunca enquanto uma conversa dele está na fila.
+  - **Rodada.** Conversas primeiro, temas depois, em pacotes de até 80 mil caracteres e 8 conversas (temas: 60 mil e 10). Commit chamada a chamada, para na primeira falha, com os tokens contados na rodada. `--por-hora N` espaça pelo início da chamada anterior. `--seguir` foi pensado para a carga sem supervisão, por decisão do operador de 03/11 às 22:05. Um erro que não seja teto de uso não para a rodada: o pacote é tentado de novo assunto a assunto, e o que falhar outra vez é pulado, listado e continua na fila. O teto de uso da assinatura (limite de uso, 429, sobrecarga) sempre para a rodada, que sai com o código 4. Quem chama espera a janela abrir e retoma com o mesmo `run_id`. A conferência faz o mesmo, par a par. `run_id` dado retoma a carga. Cota própria: `SUBJECT_SUMMARY_MAX_RUNS_HORA=4`.
+  - `desfazer(run)` tira as versões da rodada e devolve a vigência à anterior (se nenhuma outra rodada pôs uma depois). `exportar`/`importar` levam o resultado do laboratório para a produção **revalidando** cada frase no banco de destino.
+- `bot/lucien/resumo_copias.py`: as duas cópias, numa direção só.
+  - **Catálogo de documentos**, na mesma transação: linha `resumo_lucien` na raiz `lucien`, trechos (o vetor sai pela fila de sempre) e ligação por **autoria**, que o ligador não pega.
+  - **Arquivo de leitura** em `user-data/lucien/resumos/<tema>/<conversa>.md` (o tema em `_tema.md`), com cabeçalho de "não edite". Arquivo editado à mão é regravado e contado em `editados_a_mao`. O que nenhum resumo vigente reclama vira "sem resumo vigente"; nada é apagado.
+- **Dossiê (`kobe-assunto ver`):** a seção **Resumo (LUCIEN)** entra logo depois do cabeçalho, com o carimbo "apurado até #N (data)". Quando o resumo atrasa, o aviso diz quantas mensagens vieram depois e se uma afirmação mudou; nesse caso o que vale hoje manda sobre o resumo. A exibição tem fatia própria: `SUBJECT_SUMMARY_FATIA` (padrão 4.000 caracteres), e 700 numa pergunta larga, onde aparece o carimbo e a "Em uma linha". O que não cabe aponta para o resumo completo.
+- **`kobe-assunto`:** novos `resumo "<assunto>"` (o texto inteiro, com o aviso de atraso e o caminho do arquivo de leitura), `resumir [--carga] [--retomar <run>] [--limite N] [--por-hora N]`, `desfazer-resumos <run>` e `resumos status|arquivos|exportar|importar`.
+- `bot/lucien/conferencia_docs.py`: o **documento conferido contra a tabela de fatos**.
+  - **A fila.** Cada par documento↔assunto ligado pelo curador (não o resumo, não a autoria) entra na fila quando nunca foi conferido, quando o documento mudou de hash ou quando uma afirmação da família se moveu depois da conferência. Documento sem afirmação no assunto não entra.
+  - **O que o modelo vê.** As afirmações da família, as que valem e as que mudaram, com o que entrou no lugar e o `#número`. Do documento vão os trechos: inteiro se couber em 12 mil caracteres; se não couber, os trechos mais próximos das afirmações, escolhidos pelos vetores que já estão no banco, a custo zero.
+  - **A validação.** Trecho e afirmação têm que estar no pedido. "Superado" só pode apontar para afirmação que não vale mais, e "contradiz" só para a que vale. O veredito sai **dos itens válidos**: o modelo dizer "superado" sem item que se sustente não basta. O resto é descartado e contado.
+  - **O que nunca faz.** Não muda o desfecho de documento nenhum.
+  - **Operação.** `desfazer`, `exportar`/`importar` (o documento é achado pelo caminho e precisa ter o mesmo hash) e cota `DOC_CHECK_MAX_RUNS_HORA=4`. Pacotes de até 8 pares e 100 mil caracteres. O piloto no laboratório saiu com 5 pares por chamada, e por isso o pacote cresceu.
+- **Ajustes depois da medição no laboratório (05/11), D5 "meta falhou → corrige e mede de novo":**
+  - **Conferência estrita.** A M5 deu 57% de marcações certas (meta 85%): o modelo marcava trecho que só tratava do mesmo assunto. Agora cada item traz `citacao`, as palavras literais do trecho que dizem a coisa em conflito, e o validador confere essas palavras no trecho (mesma comparação normalizada do resumo). Item sem citação literal sai e é contado. A instrução diz que tratar do mesmo assunto, ser cabeçalho ou dado de apoio, ou ser compatível não é conflito, e que na dúvida não se marca.
+  - **Conferência, ajuste final (única tentativa autorizada pelo operador em 05/11 18:06).** Com a citação literal, as marcações certas foram a 83%, mas os "consistente" falsos subiram para 7 em 20: a régua "na dúvida, não marque" escondia conflito real. A instrução agora deixa explícita a direção do "superado" (é o trecho REPETIR o que a antiga dizia) e diz que documento que dá como atual (status, diretriz, conclusão) algo que a tabela diz que mudou É conflito, mesmo numa linha. Documento longo leva sempre o primeiro e o último trecho, onde mora o status. `kobe-docs conferencia` mostra a citação literal (o começo do trecho pode não ter a parte em conflito).
+  - **Só o alerta, e a regra da tabela velha (autópsia da M5, decisão do operador em 13/11, `#4374`).** A M5 parou em 80%. Abertos caso a caso, 4 dos 6 "erros" eram da prova (o juiz não via a afirmação que substituiu a antiga) e 1 era régua diferente. Os erros reais vinham de um fato ou de uma pendência da tabela que nunca foram fechados e acusavam um documento mais novo e certo (o caso AssemblyAI). Três mudanças:
+    - **Regra da tabela velha.** Um "contradiz" apoiado em **fato** ou **pendência** mais velhos que o arquivo do documento não é emitido. Decisão e preferência do operador continuam valendo contra documento novo. É mecânica, sem modelo (`tabela_velha`), e vale na validação e na importação. Simulada sobre os 84 alertas do laboratório, derrubou 6, os 6 errados.
+    - **O selo ✓ "sem conflito" saiu.** Documento sem conflito encontrado diz "conferido em dd/mm: nenhum conflito encontrado — não é garantia de que está em dia". Um ✓ errado é silencioso e dá confiança onde ela não cabe. Foram ajustados o rótulo, o `kobe-docs conferencia`, o manual da memória e o README.
+    - **Importar deriva o veredito dos itens que ficaram** (antes, um "contradiz" importado podia ficar com o veredito do arquivo).
+  - **Registro histórico e pergunta antiga (recado de 13/11, 18:40).** O erro que sobrou na M5 refeita (23/30) era de duas famílias. A instrução da conferência ganhou duas regras:
+    - **registro histórico não é conflito:** medição, retrato ou registro de um momento ("~98 lotes de passado não lido", "custou R$ 27,81", "branch enviado") conta o que era verdade quando foi escrito;
+    - **pergunta ou proposta registrada não é superada** ("aprova a Fase 0?"). Uma linha que dá a questão como "em aberto/pendente/aguardando" continua sendo status, e é conflito se a pendência fechou.
+    - **A regra mecânica "não marcar superado contra pendência fechada" NÃO entrou.** Simulada de graça nos 78 alertas do laboratório, derrubaria 10, e a maioria deles era alerta certo ("Decisões ainda abertas", "Pendente: onde fica o terceiro território", "aberto — aguardando Felipe"). Pendência fechada é justamente como a tabela registra que um "em aberto" deixou de valer.
+  - **Escritor de resumo, regras 6 e 7.** Todo detalhe da frase (nome, número, rótulo, data, qualificador) tem que estar nas mensagens citadas. Ausência ("não respondeu") só com alcance, "até #N, sem resposta do operador", com #N nas origens. Os resumos já carregados não foram reescritos: a M2 passou sem isso, e a regra vale para todo resumo novo, incluído o delta da produção.
+- **Rótulos:**
+  - **Documento.** No `kobe-remember` e no dossiê, o documento ganha a nota "conferido em dd/mm: nenhum conflito encontrado — não é garantia de que está em dia" (sem selo, desde 13/11), "⚠ conferido em dd/mm: N trecho(s) superado(s) — `kobe-docs conferencia <id>`" . Quando a conferência é de uma versão anterior, a nota diz isso. No dossiê, o documento ligado e ainda não conferido diz isso, e o assunto sem afirmação diz "não há afirmação para conferir", nunca "conferido".
+  - **Resumo na busca.** No bloco DOCUMENTOS, os resumos saem numa **linha própria** (até 2, fora dos documentos), rotulados 🧾 "resumo do LUCIEN · apurado até #N · ATRASADO… · texto de modelo; cada frase cita a mensagem", com o comando que abre o resumo inteiro. Chave: `SUBJECT_SUMMARY_IN_SEARCH`. O dossiê não repete o resumo do próprio assunto na lista de documentos.
+- **`kobe-docs`:** novos `conferencia <doc>` (o que foi achado, trecho × afirmação × `#número`), `conferir [--limite N] [--retomar <run>] [--por-hora N]`, `desfazer-conferencia <run>` e `conferencias exportar|importar`.
+- **O documento como referente** (`#4134`/`#4136`):
+  - `porta.ligar_referente` grava em `lucien_claim_referents` de que documento a afirmação trata. A origem continua sendo a fala do operador, e `lucien_claims` não muda.
+  - `kobe-fato registrar … --referente <doc> [--trecho "…"]` e `kobe-fato referente <id> <doc>`. O documento é resolvido pelo número, por `raiz:caminho` ou pelo fim do caminho, desde que seja único; se não for único, a porta recusa.
+  - No dossiê, a afirmação mostra "sobre o documento `x.md` (doc N)".
+- **Fonte do curador:** quando não há conversa devida, roda um trabalho de fundo por tick, nesta ordem: ligador → resumo → conferência. Cada um tem chave, migration, cota e fila próprias, e roda destacado (`python -m bot.lucien.resumo_assunto --uma-chamada`, `… conferencia_docs --uma-chamada`). Uma falha não impede o seguinte. A rodada do resumo regrava os arquivos de leitura ao terminar.
+- **`.env.example`:** `SUBJECT_SUMMARY_ENABLED=true`, `SUBJECT_SUMMARY_IN_SEARCH=true` e `DOC_CHECK_ENABLED=true`, ligadas como vão ligadas na produção (`#4255`), com custo (cota da assinatura, mais centavos de vetor), privacidade e rollback. `SUBJECT_SUMMARY_MAX_RUNS_HORA`, `SUBJECT_SUMMARY_FATIA` e `DOC_CHECK_MAX_RUNS_HORA` ficam comentadas.
+- **Documentação:**
+  - `docs/agente/memoria-manual.md`: como ler o resumo no dossiê (é mapa, não fala; quando vem ATRASADO, o que vale hoje manda), o rótulo 🧾 na busca e a tabela das notas de conferência, com a conduta para cada uma (⚠ → `kobe-docs conferencia <id>` antes de citar).
+  - `CLAUDE.md`: os dois rótulos novos, na seção de documentos do `kobe-remember`.
+  - `README.md`: nova seção "Resumo por assunto e documento conferido" (carga, desfazer, desligar).
+**Testes:** `tests/test_f73_migration.py` cobre três coisas: a migration só cria e alarga; não toca em `lucien_claims`; usa `IF NOT EXISTS` em tudo. Aplicada duas vezes num banco do zero (`kobe_dozero`), sem efeito na segunda; `test_schema_reference` verde. `tests/test_resumo_assunto.py` (14, modelo de mentira, banco do zero e `kobe_dev`): trecho tolera forma mas não conteúdo; frase fora do assunto / sem número / seção inventada sai; carga faz conversas e depois o tema a partir dos resumos delas; cataloga com autoria e fica fora do ligador; atraso por mensagem nova e por afirmação mudada; espera do fim do episódio; recusa e saída da fila após duas; uma vigente por assunto (o banco recusa a segunda); desfazer devolve a versão e o catálogo; falha do modelo não grava; importar revalida e descarta o trecho adulterado; arquivo editado à mão é regravado e contado, versão nova conta como atualização, e resumo desfeito vira "sem resumo vigente" sem apagar o arquivo; o dossiê abre com o resumo antes do que vale hoje, e a pergunta larga cabe no teto. `tests/test_conferencia_docs.py` (15) cobre:
+- item sem citação literal, ou com citação que não está no trecho, sai (05/11);
+- a regra da tabela velha, nos dois lados: a pendência mais velha que o documento cai (caso AssemblyAI) e a decisão fica (caso Bruno), na validação e na importação (13/11);
+- sem conflito encontrado não há selo ✓, e o texto diz que não é garantia (13/11);
+- a instrução traz as regras do registro histórico e da pergunta registrada, com os exemplos reais, e mantém "em aberto" que fechou como conflito (13/11, tarde);
+- item incoerente descartado e veredito derivado dos itens válidos;
+- a fila reabre quando o documento muda ou a afirmação se move;
+- autoria fica fora;
+- o desfecho nunca é tocado;
+- desfazer devolve a versão anterior;
+- importar exige o mesmo hash;
+- os rótulos do resumo e da conferência;
+- a busca põe os resumos fora dos 5 documentos, e a chave desligada os tira;
+- o dossiê marca "ainda não conferido";
+- o referente não muda a origem, não duplica e recusa documento ambíguo.
+
+`tests/test_lucien_source.py` ganhou um teste novo: a ordem ligador → resumo → conferência, um por tick, e a falha de um não impede o seguinte.
+
+Suíte inteira depois do ajuste de 13/11: 1.474 verdes no `kobe_dev`; depois das regras do registro histórico (13/11, tarde): 1.475 verdes. Suíte inteira (no fecho do código): 1.401 verdes e 68 pulados no banco do zero; 1.469 verdes no `kobe_dev`. `portability_guard` verde. **Uma chamada real** no `kobe_dev` (2 conversas, modelo padrão pela assinatura): 29 frases propostas, 29 aceitas pelo verificador, 50,9 mil tokens de entrada e 6,6 mil de saída.
+**Prova final da conferência (laboratório, 13/11 à noite):** conferência refeita com as regras do registro histórico e da pergunta registrada (26 chamadas, 183 pares). Saíram 64 alertas, contra 78 antes; 40 documentos ficaram com alerta. O juiz corrigido conferiu **todos** os 64, sem sorteio: 60 certos (94%, meta 85%). Na leitura da sala, os 4 reprovados são erro real em pelo menos 3, e numa amostra de 12 aprovados não houve discordância. Perda conhecida: um alerta certo de status ("o passado continua fora dele") também saiu.
+**Commits:** `c370a68` `e836eca` `ec81013` `1c3e35e` `db7a8b7` `7a27833` `72ff1d2` `f397e22` `71b6e57` `8977a2e` `2e69563` `b2e6956` `c4d4894` e o commit deste registro.
+**Reversão:**
+- `SUBJECT_SUMMARY_ENABLED=false` e `DOC_CHECK_ENABLED=false` param o curador e tiram as seções do dossiê.
+- `SUBJECT_SUMMARY_IN_SEARCH=false` tira o resumo do `kobe-remember`.
+- Uma rodada sai com `kobe-assunto desfazer-resumos <run>` ou `kobe-docs desfazer-conferencia <run>`.
+- `git revert` por commit. A 017 é aditiva e pode ficar: o código anterior não lê as tabelas novas.
+
 ### feat(lucien): o documento ligado ao assunto — "retoma o assunto" traz os documentos de X (Highlander v3, F7.2) (2026-11-03)
 
 **Operador pediu:** opção 1 da proposta de 03/11 (17:09). A ligação documento↔assunto é feita por modelo: o curador, em segundo plano, com o modelo padrão do Kobe. Antes de ligar na produção, medir de novo com o modelo do Kobe. Chave ligada também no `.env.example`. Não fechar a porta para o resumo por assunto da F7.3.

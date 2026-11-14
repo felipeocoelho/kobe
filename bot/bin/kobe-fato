@@ -9,6 +9,8 @@ USO
 ---
     kobe-fato registrar --tipo preferencia --assunto "<assunto curto>" "<a afirmação>"
     kobe-fato registrar --tipo decisao --assunto "deploy" "..."  --origem 3812
+    kobe-fato registrar --tipo decisao --assunto "plano X" "Aprovado o plano X." --referente 123
+    kobe-fato referente <id> <documento> [--trecho "..."]
     kobe-fato revogar <id> --motivo "não vale mais porque ..."
     kobe-fato listar [--limite 30]
 
@@ -45,6 +47,13 @@ O QUE O COMANDO GARANTE
   busca por sentido já acha o fato. Se o serviço de embedding falhar, o registro
   vale do mesmo jeito (código 0) e sai uma linha `(aviso: registrado, mas a
   busca por sentido só alcança …)` — **repasse essa linha ao operador**.
+
+O DOCUMENTO COMO REFERENTE (F7.3)
+---------------------------------
+Quando o operador fala SOBRE um documento ("concordo com o plano", "esse brief
+está certo"), a origem da afirmação é a FALA dele; o documento é o que estava na
+mesa. `--referente` registra esse "sobre o quê" sem afrouxar a origem — e o
+"retoma o assunto" mostra "sobre o documento X" ao lado da afirmação.
 
 SAÍDA
 -----
@@ -119,6 +128,15 @@ def main(argv=None) -> int:
     p.add_argument("--assunto", required=True, help="assunto curto — agrupa e deduplica")
     p.add_argument("--origem", type=int, default=None,
                    help="seq da mensagem de origem (default: a última do operador)")
+    p.add_argument("--referente", default=None,
+                   help="o documento de que a fala trata (número, raiz:caminho ou fim do "
+                        "caminho) — a origem continua sendo a fala")
+    p.add_argument("--trecho", default=None, help="o trecho do documento referido (opcional)")
+
+    p = sub.add_parser("referente", help="liga uma afirmação existente ao documento de que ela trata")
+    p.add_argument("id")
+    p.add_argument("documento")
+    p.add_argument("--trecho", default=None)
 
     p = sub.add_parser("revogar", help="tira de vigência (não apaga)")
     p.add_argument("id")
@@ -150,7 +168,13 @@ def main(argv=None) -> int:
                 cx, topic_id=topic_id, assunto=args.assunto,
                 afirmacao=args.afirmacao, tipo=args.tipo, origem_seq=args.origem,
             )
+            ref = None
+            if args.referente:
+                ref = porta.ligar_referente(cx, r["id"], args.referente, trecho=args.trecho)
             cx.commit()
+            if ref:
+                print(f"sobre o documento {ref['documento']} (o documento é o referente; "
+                      f"a origem é a fala #{r['seq']})")
             if r["duplicata"]:
                 print(f"já estava registrado (mesma afirmação, ainda vigente) — id {r['id']}")
                 return 0
@@ -168,6 +192,13 @@ def main(argv=None) -> int:
             if not v["ok"]:
                 print(f"  (aviso: registrado, mas a busca por sentido só alcança "
                       f"este fato na próxima passada do curador: {v['motivo']})")
+
+        elif args.cmd == "referente":
+            ref = porta.ligar_referente(cx, args.id, args.documento, trecho=args.trecho)
+            cx.commit()
+            print(f"ligado: a afirmação {args.id} é sobre {ref['documento']}"
+                  + ("" if ref["novo"] else " (já estava)") + ". A origem dela não muda.")
+            return 0
 
         elif args.cmd == "revogar":
             r = porta.revogar(cx, args.id, motivo=args.motivo)
