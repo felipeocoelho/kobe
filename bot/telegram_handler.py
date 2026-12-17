@@ -2596,8 +2596,10 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # pro intercept do Apolo logo abaixo: o anexo chegou, isso é fato.
     _react_received(config, message)
 
-    # Apolo intercept: .vcf / .csv viram importação de contatos (não vão pra KB).
-    # Vale nas duas bordas (legada e nova) — contatos não são anexo de turno.
+    # Apolo intercept: .vcf vira importação de contatos; .csv só se o conteúdo
+    # tiver cara de lista de contatos (`looks_like_contacts_csv`) — senão o
+    # helper devolve False e o CSV segue como anexo comum até o agente.
+    # Vale nas duas bordas (legada e nova).
     _fname_lower = (doc.file_name or "").lower()
     if _fname_lower.endswith(".vcf") or _fname_lower.endswith(".csv"):
         from bot.apolo_handlers import on_document_for_apolo

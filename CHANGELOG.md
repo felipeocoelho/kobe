@@ -4,6 +4,23 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### fix(apolo): CSV só vai pro importador de contatos quando tem cara de lista de contatos (2026-12-16)
+
+**Operador pediu:** parar de desviar todo `.csv` pro importador do Apolo. `.vcf` continua indo; `.csv` só se for lista de contatos. Qualquer outro CSV chega ao agente como anexo comum. Na dúvida, não desviar.
+**Por quê:** dois code plugs de rádio (CSV do CHIRP) foram parar no importador só pela extensão. O importador importou 0 contatos, e os arquivos ficaram presos em `user-data/imports/_inbox/` sem chegar ao agente.
+**Foi feito:**
+- `bot/apolo_handlers.py`: função pura nova, `looks_like_contacts_csv(head)`. Ela lê só os primeiros 8 KB e diz "contatos" se o cabeçalho tiver uma coluna com palavra de telefone ou e-mail (`phone`, `telefone`, `celular`, `mobile`, `whatsapp`, `email`, `e-mail`…). A comparação é por palavra inteira, então "Hotel" não casa "tel". Também diz "contatos" se ≥ 2 das primeiras linhas trouxerem e-mail. Telefone nos dados não conta, para que CSV numérico não dê falso positivo.
+- `on_document_for_apolo`: na rota `.csv`, baixa e checa o arquivo **antes** de responder qualquer coisa. Se não for contato, devolve `False` calado e o anexo segue o caminho normal até o agente. Falha no download da checagem também devolve `False`. A rota `.vcf` não mudou.
+- `bot/telegram_handler.py`: só o comentário do intercept.
+- Fica de fora, como pendência anterior a este fix: o importador só entende CSV no formato Google Contacts (`Phone 1 - Value`). Um `Nome;Telefone` passa no detector e importa 0. Vai como item separado.
+**Testes:** `tests/test_apolo_csv_routing.py`, com 20 casos novos:
+- a função pura com cabeçalhos Google, PT, Outlook, BOM, TSV, latin-1, CHIRP real, planilha, binário e vazio;
+- o roteamento: `.vcf` → importador, CSV de contatos → importador, CSV CHIRP → `False` sem resposta, sem gravar e sem chamar o importador, e falha de download → `False`.
+
+Smoke nos dois CSVs reais presos na prod (só leitura): os dois saem `False`. A suíte inteira deu 1176 passed, 317 skipped. Para validar em uso: depois do deploy, reenviar os dois code plugs no Telegram e ver que chegam ao agente.
+**Commits:** ver `git log` (`fix(apolo): só desvia CSV…`)
+**Reversão:** `git revert` do commit. Não há banco nem config envolvidos.
+
 ### feat(lucien): resumo por assunto e documento conferido contra a tabela de fatos (Highlander v3, F7.3) (2026-11-03)
 
 **Operador pediu:** F7.3 do Highlander v3 (`#4255`, `#4259`–`#4263`). São duas coisas:

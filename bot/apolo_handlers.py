@@ -15,11 +15,14 @@ do Telegram). Quem chama escolhe verbosidade.
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -303,11 +306,76 @@ async def on_command_contatos_promover(update: Update, context: ContextTypes.DEF
 # ============================================================================
 
 
+_CSV_SNIFF_BYTES = 8192
+_CSV_SNIFF_ROWS = 20
+# Palavras (inteiras, já normalizadas) que denunciam coluna de contato no
+# cabeçalho. Casamento por PALAVRA, não substring: "tel" não pode casar "Hotel".
+_CONTACT_HEADER_WORDS = frozenset({
+    "phone", "phones", "telefone", "telefones", "tel", "fone", "celular",
+    "mobile", "whatsapp",
+    "email", "emails", "mail", "e-mail", "e-mails",
+})
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_WORD_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def _normalize_header_cell(cell: str) -> set[str]:
+    """Minúsculas, sem acento, quebrado em palavras (mantém 'e-mail' inteiro)."""
+    nfkd = unicodedata.normalize("NFKD", cell)
+    plain = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    return set(_WORD_RE.findall(plain))
+
+
+def looks_like_contacts_csv(head: bytes) -> bool:
+    """Decide, pelo começo do arquivo, se um CSV é lista de contatos.
+
+    Barato e conservador — só lê `head` (os primeiros KB). Na dúvida → False,
+    porque falso negativo é barato (o operador pede a importação ao agente) e
+    falso positivo esconde o arquivo no importador.
+
+    É contatos se:
+    - alguma coluna do cabeçalho tem palavra de telefone ou e-mail; ou
+    - ≥ 2 das primeiras linhas trazem um e-mail.
+    Telefone nos DADOS não conta: CSV numérico (frequências de rádio, planilha
+    financeira) daria falso positivo.
+    """
+    if not head or b"\x00" in head:
+        return False
+    try:
+        text = head.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = head.decode("latin-1")
+    lines = text.splitlines()
+    # A última linha pode ter sido cortada no meio pelo limite de bytes.
+    if len(head) >= _CSV_SNIFF_BYTES and len(lines) > 1:
+        lines = lines[:-1]
+    lines = [ln for ln in lines if ln.strip()][:_CSV_SNIFF_ROWS + 1]
+    if not lines:
+        return False
+
+    try:
+        delimiter = csv.Sniffer().sniff(lines[0], delimiters=",;\t").delimiter
+    except csv.Error:
+        delimiter = ","
+    try:
+        header = next(csv.reader([lines[0]], delimiter=delimiter))
+    except (csv.Error, StopIteration):
+        header = []
+    for cell in header:
+        if _normalize_header_cell(cell) & _CONTACT_HEADER_WORDS:
+            return True
+
+    rows_with_email = sum(1 for ln in lines if _EMAIL_RE.search(ln))
+    return rows_with_email >= 2
+
+
 async def on_document_for_apolo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Intercepta upload de documento. Retorna True se processou.
 
     Três rotas:
-    1. `.vcf` / `.csv` → importação (gera arquivo de peneira `.md`).
+    1. `.vcf` → importação (gera arquivo de peneira `.md`). `.csv` → importação
+       só se `looks_like_contacts_csv` aprovar o conteúdo; senão False (o anexo
+       segue pro agente como qualquer arquivo).
     2. `.md` cujo nome bate com arquivo existente em `user-data/imports/`
        → re-upload de peneira curada (sobrescreve em `imports/`, NÃO vai
        pra KB do tópico).
@@ -350,16 +418,38 @@ async def on_document_for_apolo(update: Update, context: ContextTypes.DEFAULT_TY
         return False
 
     inbox = imports_dir / "_inbox"
-    inbox.mkdir(parents=True, exist_ok=True)
     saved = inbox / (fname_original or f"upload-{doc.file_id}.bin")
 
-    await msg.reply_text("⏳ Recebendo arquivo e processando contatos…")
-    try:
-        file = await context.bot.get_file(doc.file_id)
-        await file.download_to_drive(custom_path=str(saved))
-    except Exception as e:
-        await msg.reply_text(f"❌ Falha baixando o arquivo: {e}")
-        return True
+    if fname.endswith(".csv"):
+        # CSV só é desviado se tiver cara de lista de contatos. A checagem roda
+        # ANTES de qualquer resposta: se não for contato, devolvemos False calados
+        # e o anexo segue o caminho normal até o agente (o fluxo normal baixa de
+        # novo — arquivo pequeno, custo desprezível). Na dúvida, não desvia.
+        try:
+            file = await context.bot.get_file(doc.file_id)
+            content = bytes(await file.download_as_bytearray())
+        except Exception as e:
+            logger.warning("apolo: falha baixando CSV pra checagem (%s) — não desvia", e)
+            return False
+        if not looks_like_contacts_csv(content[:_CSV_SNIFF_BYTES]):
+            logger.info("apolo: CSV %r sem cara de contatos — segue pro agente", fname_original)
+            return False
+        inbox.mkdir(parents=True, exist_ok=True)
+        await msg.reply_text("⏳ Recebendo arquivo e processando contatos…")
+        try:
+            saved.write_bytes(content)
+        except OSError as e:
+            await msg.reply_text(f"❌ Falha gravando o arquivo: {e}")
+            return True
+    else:
+        inbox.mkdir(parents=True, exist_ok=True)
+        await msg.reply_text("⏳ Recebendo arquivo e processando contatos…")
+        try:
+            file = await context.bot.get_file(doc.file_id)
+            await file.download_to_drive(custom_path=str(saved))
+        except Exception as e:
+            await msg.reply_text(f"❌ Falha baixando o arquivo: {e}")
+            return True
 
     code, stdout, stderr = await _run_apolo_script(
         "contacts_import.py", "--input", str(saved), timeout=300
